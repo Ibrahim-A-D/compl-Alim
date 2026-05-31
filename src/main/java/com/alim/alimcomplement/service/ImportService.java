@@ -30,12 +30,17 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 
+// Service d'import CSV
+// Lit un fichier CSV de declarations de complements alimentaires
+// et les enregistre en base avec toutes leurs relations
 @Service
 public class ImportService {
 
     private static final Logger log = LoggerFactory.getLogger(ImportService.class);
+    // Nombre de lignes traitees par transaction (pour la performance)
     private static final int BATCH_SIZE = 500;
 
+    // Repositories pour chaque entite
     private final DeclarationRepository declarationRepository;
     private final EntrepriseRepository entrepriseRepository;
     private final MarqueRepository marqueRepository;
@@ -46,6 +51,7 @@ public class ImportService {
     private final EntityManager entityManager;
     private final TransactionTemplate transactionTemplate;
 
+    // Pour parser les champs JSON dans le CSV (plantes, substances, additifs)
     private final ObjectMapper objectMapper;
 
     public ImportService(DeclarationRepository declarationRepository,
@@ -67,6 +73,7 @@ public class ImportService {
         this.entityManager = entityManager;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
 
+        // Config du mapper JSON : tolere les quotes simples et ignore les champs inconnus
         this.objectMapper = JsonMapper.builder()
                 .enable(JsonReadFeature.ALLOW_SINGLE_QUOTES)
                 .enable(JsonReadFeature.ALLOW_UNQUOTED_FIELD_NAMES)
@@ -74,24 +81,30 @@ public class ImportService {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
+    // Methode principale : lit le CSV et importe les declarations en base
+    // Retourne le nombre de lignes importees et ignorees
     public ImportResult importerCsv(InputStream inputStream) throws Exception {
+        // Configure le lecteur CSV (separateur point-virgule, encodage UTF-8)
         var csvParser = new CSVParserBuilder().withSeparator(';').build();
         var reader = new CSVReaderBuilder(new InputStreamReader(inputStream, StandardCharsets.UTF_8))
                 .withCSVParser(csvParser)
                 .build();
 
+        // Lit la premiere ligne pour connaitre les noms de colonnes
         String[] headers = reader.readNext();
         if (headers == null) {
             throw new IllegalArgumentException("Fichier CSV vide");
         }
+        // Supprime le BOM UTF-8 si present
         headers[0] = headers[0].replace("\uFEFF", "");
 
+        // Mappe chaque nom de colonne a son index
         Map<String, Integer> headerIndex = new HashMap<>();
         for (int i = 0; i < headers.length; i++) {
             headerIndex.put(headers[i].trim(), i);
         }
 
-        // Caches get-or-create (persistent across batches)
+        // Caches pour eviter de recreer les entites deja existantes en base
         Map<String, Entreprise> cacheEntreprise = new HashMap<>();
         Map<String, Marque> cacheMarque = new HashMap<>();
         Map<String, Plante> cachePlante = new HashMap<>();
@@ -105,11 +118,13 @@ public class ImportService {
 
         List<String[]> batch = new ArrayList<>(BATCH_SIZE);
 
+        // Lecture ligne par ligne, traitement par batch de 500
         String[] line;
         while ((line = reader.readNext()) != null) {
             batch.add(line);
             totalLues++;
 
+            // Quand le batch est plein, on le traite en une transaction
             if (batch.size() >= BATCH_SIZE) {
                 int[] result = processBatch(batch, headerIndex,
                         cacheEntreprise, cacheMarque, cachePlante, cacheSubstance, cacheAdditif, cachePopulation);
@@ -120,7 +135,7 @@ public class ImportService {
             }
         }
 
-        // Dernier batch
+        // Traite le dernier batch (incomplet)
         if (!batch.isEmpty()) {
             int[] result = processBatch(batch, headerIndex,
                     cacheEntreprise, cacheMarque, cachePlante, cacheSubstance, cacheAdditif, cachePopulation);
@@ -134,6 +149,8 @@ public class ImportService {
         return new ImportResult(importees, ignorees);
     }
 
+    // Traite un batch dans une seule transaction
+    // Si le batch echoue, retente ligne par ligne
     private int[] processBatch(List<String[]> lines, Map<String, Integer> headerIndex,
                                Map<String, Entreprise> cacheEntreprise,
                                Map<String, Marque> cacheMarque,
@@ -154,6 +171,7 @@ public class ImportService {
                     else ign++;
                 }
 
+                // Envoie les INSERT en base et vide le cache Hibernate
                 entityManager.flush();
                 entityManager.clear();
                 clearCaches(cacheEntreprise, cacheMarque, cachePlante, cacheSubstance, cacheAdditif, cachePopulation);
@@ -161,7 +179,7 @@ public class ImportService {
                 return new int[]{imp, ign};
             });
         } catch (Exception e) {
-            // Le batch a échoué, on retente ligne par ligne
+            // Batch echoue : on retente chaque ligne individuellement
             log.warn("Batch échoué ({}), retry ligne par ligne", e.getMessage());
             clearCaches(cacheEntreprise, cacheMarque, cachePlante, cacheSubstance, cacheAdditif, cachePopulation);
             return processLineByLine(lines, headerIndex,
@@ -169,6 +187,7 @@ public class ImportService {
         }
     }
 
+    // Mode fallback : traite chaque ligne dans sa propre transaction
     private int[] processLineByLine(List<String[]> lines, Map<String, Integer> headerIndex,
                                     Map<String, Entreprise> cacheEntreprise,
                                     Map<String, Marque> cacheMarque,
@@ -201,6 +220,7 @@ public class ImportService {
         return new int[]{imp, ign};
     }
 
+    // Wrapper qui convertit les exceptions checked en RuntimeException
     private boolean processLineSafe(String[] line, Map<String, Integer> headerIndex,
                                     Map<String, Entreprise> cacheEntreprise,
                                     Map<String, Marque> cacheMarque,
@@ -216,6 +236,7 @@ public class ImportService {
         }
     }
 
+    // Vide tous les caches (necessaire apres flush/clear de l'EntityManager)
     private void clearCaches(Map<String, Entreprise> cacheEntreprise,
                              Map<String, Marque> cacheMarque,
                              Map<String, Plante> cachePlante,
@@ -230,6 +251,8 @@ public class ImportService {
         cachePopulation.clear();
     }
 
+    // Traite une ligne CSV : cree la declaration et toutes ses relations
+    // Retourne true si importee, false si ignoree (doublon ou id manquant)
     private boolean processLine(String[] line, Map<String, Integer> headerIndex,
                                 Map<String, Entreprise> cacheEntreprise,
                                 Map<String, Marque> cacheMarque,
@@ -238,13 +261,16 @@ public class ImportService {
                                 Map<String, Additif> cacheAdditif,
                                 Map<String, PopulationCible> cachePopulation) throws Exception {
 
+        // Recupere l'id de la declaration
         String idStr = getCell(line, headerIndex, "id");
         if (idStr == null || idStr.isBlank()) return false;
 
         Long id = Long.parseLong(idStr.trim());
 
+        // Ignore si la declaration existe deja en base (pas de doublon)
         if (declarationRepository.existsById(id)) return false;
 
+        // Cree la declaration avec les champs simples du CSV
         Declaration declaration = new Declaration();
         declaration.setId(id);
         declaration.setNumeroDeclarationTeleicare(getCell(line, headerIndex, "numero_declaration_teleicare"));
@@ -259,6 +285,7 @@ public class ImportService {
         declaration.setObjectifEffet(getCell(line, headerIndex, "objectif_effet"));
         declaration.setAromes(getCell(line, headerIndex, "aromes"));
 
+        // Parse les dates
         String dateDecisionStr = getCell(line, headerIndex, "date_decision");
         if (dateDecisionStr != null && !dateDecisionStr.isBlank()) {
             declaration.setDateDecision(parseOffsetDateTime(dateDecisionStr));
@@ -268,7 +295,7 @@ public class ImportService {
             declaration.setDateRetrait(parseLocalDate(dateRetraitStr));
         }
 
-        // Entreprise
+        // --- Entreprise : cherche par SIRET ou par nom, cree si inexistante ---
         String nomEntreprise = getCell(line, headerIndex, "responsable_mise_sur_marche");
         String siret = getCell(line, headerIndex, "siret_responsable_mise_sur_marche");
         String vat = getCell(line, headerIndex, "vat_responsable_mise_sur_marche");
@@ -299,7 +326,7 @@ public class ImportService {
             declaration.setEntreprise(entreprise);
         }
 
-        // Marque
+        // --- Marque : cherche par nom, cree si inexistante ---
         String marqueNom = getCell(line, headerIndex, "marque");
         if (marqueNom != null && !marqueNom.isBlank()) {
             Marque marque = cacheMarque.computeIfAbsent(marqueNom, k ->
@@ -308,7 +335,7 @@ public class ImportService {
             declaration.setMarque(marque);
         }
 
-        // Plantes (dédupliquer sur clé naturelle complète : nom+partie+preparation+quantite+unite)
+        // --- Plantes : parse le JSON, deduplique, cree les relations ---
         String plantesRaw = getCell(line, headerIndex, "plantes");
         if (plantesRaw != null && !plantesRaw.isBlank()) {
             List<PlanteDto> planteDtos = objectMapper.readValue(plantesRaw, new TypeReference<>() {});
@@ -316,12 +343,15 @@ public class ImportService {
             List<DeclarationPlante> dps = new ArrayList<>();
             for (PlanteDto dto : planteDtos) {
                 if (dto.nom() == null || dto.nom().isBlank()) continue;
+                // Cle de deduplication pour eviter les doublons dans la meme declaration
                 String dedupeKey = nullSafe(dto.nom()) + "|" + nullSafe(dto.partie()) + "|"
                         + nullSafe(dto.preparation()) + "|" + nullSafe(dto.quantiteParDjr()) + "|" + nullSafe(dto.unite());
                 if (!seenPlantes.add(dedupeKey)) continue;
+                // Cherche ou cree la plante en base
                 Plante plante = cachePlante.computeIfAbsent(dto.nom(), k ->
                         planteRepository.findByNomLatin(k).orElseGet(() -> planteRepository.save(new Plante(k)))
                 );
+                // Cree la relation declaration-plante
                 DeclarationPlante dp = new DeclarationPlante();
                 dp.setDeclaration(declaration);
                 dp.setPlante(plante);
@@ -334,7 +364,7 @@ public class ImportService {
             declaration.setPlantes(dps);
         }
 
-        // Substances (dédupliquer sur clé naturelle complète : nom+quantite+unite)
+        // --- Substances : parse le JSON, deduplique, cree les relations ---
         String substancesRaw = getCell(line, headerIndex, "substances");
         if (substancesRaw != null && !substancesRaw.isBlank()) {
             List<SubstanceDto> substanceDtos = objectMapper.readValue(substancesRaw, new TypeReference<>() {});
@@ -357,7 +387,7 @@ public class ImportService {
             declaration.setSubstances(dss);
         }
 
-        // Additifs
+        // --- Additifs : parse la liste JSON de codes ---
         String additifsRaw = getCell(line, headerIndex, "additifs");
         if (additifsRaw != null && !additifsRaw.isBlank()) {
             List<String> codes = objectMapper.readValue(additifsRaw, new TypeReference<>() {});
@@ -373,7 +403,7 @@ public class ImportService {
             declaration.setAdditifs(additifs);
         }
 
-        // Populations cibles
+        // --- Populations cibles : parse la liste separee par virgules ---
         String populationsRaw = getCell(line, headerIndex, "populations_cibles");
         if (populationsRaw != null && !populationsRaw.isBlank()) {
             String[] pops = populationsRaw.split(",");
@@ -389,10 +419,13 @@ public class ImportService {
             declaration.setPopulationsCibles(populations);
         }
 
+        // Sauvegarde la declaration complete en base
         declarationRepository.save(declaration);
         return true;
     }
 
+    // Recupere la valeur d'une cellule par nom de colonne
+    // Retourne null si la colonne n'existe pas ou si la valeur est vide
     private String getCell(String[] line, Map<String, Integer> headerIndex, String column) {
         Integer idx = headerIndex.get(column);
         if (idx == null || idx >= line.length) return null;
@@ -400,6 +433,7 @@ public class ImportService {
         return val == null || val.isBlank() ? null : val.trim();
     }
 
+    // Parse le champ JSON d'adresse pour extraire code postal et pays
     private void parseAdresse(String adresseRaw, Entreprise entreprise) {
         if (adresseRaw == null || adresseRaw.isBlank()) return;
         try {
@@ -410,6 +444,7 @@ public class ImportService {
         }
     }
 
+    // Parse une date avec timezone (format ISO)
     private OffsetDateTime parseOffsetDateTime(String value) {
         try {
             return OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME);
@@ -422,6 +457,7 @@ public class ImportService {
         }
     }
 
+    // Parse une date simple (format yyyy-MM-dd)
     private LocalDate parseLocalDate(String value) {
         try {
             return LocalDate.parse(value, DateTimeFormatter.ISO_LOCAL_DATE);
@@ -430,6 +466,7 @@ public class ImportService {
         }
     }
 
+    // Parse un nombre decimal (gere la virgule francaise)
     private BigDecimal parseBigDecimal(String value) {
         if (value == null || value.isBlank()) return null;
         try {
@@ -439,6 +476,7 @@ public class ImportService {
         }
     }
 
+    // Retourne chaine vide si null (pour les cles de deduplication)
     private String nullSafe(String value) {
         return value == null ? "" : value;
     }

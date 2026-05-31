@@ -1,14 +1,17 @@
 import { useState, useEffect, useCallback } from 'react'
 
+// URL de base de l'API (vide = meme origine que le frontend)
 const API = ''
 
 // ── Types ──
 
+// Element de statistique (label + valeur numerique)
 interface StatItem {
   label: string
   valeur: number
 }
 
+// Resume d'une declaration (affiche dans la liste de recherche)
 interface DeclarationSummary {
   id: number
   nomCommercial: string
@@ -18,6 +21,7 @@ interface DeclarationSummary {
   dateDecision: string
 }
 
+// Plante liee a une declaration
 interface DeclarationPlante {
   nomLatin: string
   partie: string
@@ -26,12 +30,14 @@ interface DeclarationPlante {
   unite: string
 }
 
+// Substance liee a une declaration
 interface DeclarationSubstance {
   nom: string
   quantiteParDjr: string
   unite: string
 }
 
+// Detail complet d'une declaration
 interface DeclarationDetail {
   id: number
   numeroDeclarationTeleicare: string
@@ -56,6 +62,7 @@ interface DeclarationDetail {
   populationsCibles: string[]
 }
 
+// Reponse paginee du backend
 interface PageResponse<T> {
   content: T[]
   totalElements: number
@@ -66,6 +73,8 @@ interface PageResponse<T> {
 
 // ── Helpers ──
 
+// Appel GET generique avec token JWT optionnel
+// Ajoute le header Authorization si un token est fourni
 async function fetchJson<T>(url: string, token?: string | null): Promise<T> {
   const headers: Record<string, string> = {}
   if (token) headers['Authorization'] = `Bearer ${token}`
@@ -74,6 +83,7 @@ async function fetchJson<T>(url: string, token?: string | null): Promise<T> {
   return res.json()
 }
 
+// Retourne la classe CSS selon le type de decision
 function decisionClass(d: string | null): string {
   if (!d) return 'decision-autre'
   const lower = d.toLowerCase()
@@ -82,6 +92,7 @@ function decisionClass(d: string | null): string {
   return 'decision-autre'
 }
 
+// Formate une date ISO en format francais (jj/mm/aaaa)
 function formatDate(d: string | null): string {
   if (!d) return '—'
   try {
@@ -91,8 +102,9 @@ function formatDate(d: string | null): string {
   }
 }
 
-// ── Dashboard (Statistics) ──
+// ── Dashboard (Statistiques) ──
 
+// Liste des endpoints de statistiques a charger
 const STAT_ENDPOINTS = [
   { key: 'plantes', title: 'Plantes les plus fréquentes', url: '/api/stats/plantes-frequentes?limit=15' },
   { key: 'formes', title: 'Formes galéniques', url: '/api/stats/formes-galeniques' },
@@ -103,6 +115,7 @@ const STAT_ENDPOINTS = [
   { key: 'pays', title: 'Répartition par pays', url: '/api/stats/repartition-pays' },
 ] as const
 
+// Affiche une liste de barres horizontales proportionnelles
 function StatBars({ items }: { items: StatItem[] }) {
   const max = Math.max(...items.map(i => i.valeur), 1)
   return (
@@ -122,11 +135,13 @@ function StatBars({ items }: { items: StatItem[] }) {
   )
 }
 
+// Tableau de bord : charge et affiche toutes les stats (necessite un token)
 function Dashboard({ token }: { token: string }) {
   const [data, setData] = useState<Record<string, StatItem[]>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  // Charge toutes les stats en parallele au montage
   useEffect(() => {
     setLoading(true)
     Promise.all(
@@ -163,8 +178,9 @@ function Dashboard({ token }: { token: string }) {
   )
 }
 
-// ── Search ──
+// ── Recherche ──
 
+// Composant de recherche multicriteres avec resultats pagines (public, pas de token)
 function Search({ onSelect }: { onSelect: (id: number) => void }) {
   const [filters, setFilters] = useState({
     nom: '', decision: '', forme: '', plante: '', additif: '', siret: ''
@@ -174,14 +190,17 @@ function Search({ onSelect }: { onSelect: (id: number) => void }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // Lance la recherche avec les filtres actuels
   const search = useCallback((p: number) => {
     setLoading(true)
     setError('')
     const params = new URLSearchParams()
+    // Ajoute seulement les filtres non vides
     Object.entries(filters).forEach(([k, v]) => { if (v.trim()) params.set(k, v.trim()) })
     params.set('page', String(p))
     params.set('size', '20')
 
+    // Pas de token : la recherche est publique
     fetchJson<PageResponse<DeclarationSummary>>(`${API}/api/declarations?${params}`)
       .then(data => {
         setResult(data)
@@ -200,6 +219,7 @@ function Search({ onSelect }: { onSelect: (id: number) => void }) {
 
   return (
     <div>
+      {/* Formulaire de filtres */}
       <form className="card" onSubmit={handleSubmit}>
         <div className="filters">
           <div className="filter-field">
@@ -234,6 +254,7 @@ function Search({ onSelect }: { onSelect: (id: number) => void }) {
 
       {error && <div className="error-text">{error}</div>}
 
+      {/* Tableau de resultats */}
       {result && (
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
           {result.content.length === 0 ? (
@@ -266,6 +287,7 @@ function Search({ onSelect }: { onSelect: (id: number) => void }) {
                   ))}
                 </tbody>
               </table>
+              {/* Pagination */}
               <div className="pagination">
                 <button disabled={page <= 0} onClick={() => search(page - 1)}>← Précédent</button>
                 <span>Page {page + 1} / {result.totalPages} ({result.totalElements} résultats)</span>
@@ -279,13 +301,15 @@ function Search({ onSelect }: { onSelect: (id: number) => void }) {
   )
 }
 
-// ── Detail Modal ──
+// ── Modal de detail ──
 
+// Affiche le detail complet d'une declaration dans une modale
 function DetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   const [data, setData] = useState<DeclarationDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  // Charge le detail au montage (endpoint public)
   useEffect(() => {
     setLoading(true)
     fetchJson<DeclarationDetail>(`${API}/api/declarations/${id}`)
@@ -311,10 +335,11 @@ function DetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   )
 }
 
+// Contenu structure du detail d'une declaration
 function DetailContent({ data }: { data: DeclarationDetail }) {
   return (
     <>
-      {/* General info */}
+      {/* Informations generales */}
       <div className="detail-section">
         <div className="detail-section-title">Informations générales</div>
         <div className="detail-grid">
@@ -329,7 +354,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       </div>
 
-      {/* Company */}
+      {/* Entreprise */}
       <div className="detail-section">
         <div className="detail-section-title">Entreprise</div>
         <div className="detail-grid">
@@ -340,7 +365,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       </div>
 
-      {/* Composition */}
+      {/* Dosage et mode d'emploi */}
       <div className="detail-section">
         <div className="detail-section-title">Dosage & emploi</div>
         <div className="detail-grid">
@@ -350,7 +375,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       </div>
 
-      {/* Plants */}
+      {/* Liste des plantes */}
       {data.plantes?.length > 0 && (
         <div className="detail-section">
           <div className="detail-section-title">Plantes ({data.plantes.length})</div>
@@ -379,7 +404,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       )}
 
-      {/* Substances */}
+      {/* Liste des substances */}
       {data.substances?.length > 0 && (
         <div className="detail-section">
           <div className="detail-section-title">Substances ({data.substances.length})</div>
@@ -404,7 +429,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       )}
 
-      {/* Additives */}
+      {/* Additifs */}
       {data.additifs?.length > 0 && (
         <div className="detail-section">
           <div className="detail-section-title">Additifs</div>
@@ -414,7 +439,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       )}
 
-      {/* Target populations */}
+      {/* Populations cibles */}
       {data.populationsCibles?.length > 0 && (
         <div className="detail-section">
           <div className="detail-section-title">Populations cibles</div>
@@ -424,7 +449,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
         </div>
       )}
 
-      {/* Warnings & objectives */}
+      {/* Mises en garde et objectifs */}
       {(data.misesEnGarde || data.objectifEffet) && (
         <div className="detail-section">
           <div className="detail-section-title">Mises en garde & objectifs</div>
@@ -436,6 +461,7 @@ function DetailContent({ data }: { data: DeclarationDetail }) {
   )
 }
 
+// Affiche un champ label/valeur dans le detail
 function Item({ label, value, children }: { label: string; value?: string | null; children?: React.ReactNode }) {
   return (
     <div className="detail-item">
@@ -445,14 +471,16 @@ function Item({ label, value, children }: { label: string; value?: string | null
   )
 }
 
-// ── Login Form ──
+// ── Formulaire de connexion ──
 
+// Affiche quand l'utilisateur n'est pas connecte et veut voir les stats
 function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
+  // Envoie les identifiants au backend et stocke le token si OK
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
@@ -468,7 +496,7 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
         return
       }
       const data = await res.json()
-      onLogin(data.token)
+      onLogin(data.token) // Remonte le token au parent
     } catch {
       setError('Erreur de connexion')
     } finally {
@@ -498,20 +526,23 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
   )
 }
 
-// ── App ──
+// ── Application principale ──
 
 type Tab = 'stats' | 'search'
 
 function App() {
   const [tab, setTab] = useState<Tab>('stats')
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  // Recupere le token depuis localStorage au demarrage
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('jwt'))
 
+  // Stocke le token en localStorage et dans le state
   const handleLogin = (t: string) => {
     localStorage.setItem('jwt', t)
     setToken(t)
   }
 
+  // Supprime le token (deconnexion)
   const handleLogout = () => {
     localStorage.removeItem('jwt')
     setToken(null)
@@ -519,6 +550,7 @@ function App() {
 
   return (
     <>
+      {/* En-tete avec titre et bouton deconnexion */}
       <div className="app-header">
         <div className="app-header-row">
           <h1>Compl'<span>Alim</span></h1>
@@ -530,6 +562,7 @@ function App() {
         </div>
       </div>
 
+      {/* Onglets de navigation */}
       <div className="tabs">
         <button className={`tab ${tab === 'stats' ? 'active' : ''}`} onClick={() => setTab('stats')}>
           Statistiques
@@ -539,11 +572,13 @@ function App() {
         </button>
       </div>
 
+      {/* Contenu : stats (login requis) ou recherche (public) */}
       {tab === 'stats' && (
         token ? <Dashboard token={token} /> : <LoginForm onLogin={handleLogin} />
       )}
       {tab === 'search' && <Search onSelect={id => setSelectedId(id)} />}
 
+      {/* Modale de detail (s'affiche au clic sur une ligne) */}
       {selectedId !== null && (
         <DetailModal id={selectedId} onClose={() => setSelectedId(null)} />
       )}
